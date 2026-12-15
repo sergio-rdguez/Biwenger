@@ -50,9 +50,9 @@ Misma lógica que el Excel **Bote** para la temporada activa:
 Los estados de jornada son:
 
 - `final`: puntos, puesto y premio tomados del cierre de Biwenger.
-- `provisional`: datos en vivo; se muestran como estimación.
-- `prematch`: jornada abierta, pero Biwenger aún replica la anterior; no se
-  guardan posiciones ficticias ni se suma al bote.
+- `provisional`: datos en vivo, o jornada con partidos aplazados sin cerrar; se
+  muestran como estimación.
+- `prematch`: jornada sin partidos puntuados todavía; no suma al bote.
 
 ## Publicar en GitHub Pages (gratis)
 

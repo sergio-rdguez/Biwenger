@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -45,10 +46,13 @@ from biwenger_feed import (
     active_season_round,
     build_fixtures_by_round,
     enrich_league_feed,
+    collect_round_games,
     fetch_competition_meta,
     lineup_gameweek_points,
+    next_season_round,
     pending_postponed_rounds,
     season_round_ids,
+    team_scored_rounds,
 )
 
 DEFAULT_POT = {"8": 0.5, "9": 1.0, "10": 1.5, "11": 2.0, "12": 2.5}
@@ -178,8 +182,12 @@ def board_rounds(board: list[dict], allowed_ids: set[int] | None = None) -> dict
     """round_id -> metadata and final results.
 
     If allowed_ids is set, ignore board events from other seasons.
+
+    Una jornada aplazada se cierra varias veces: «Jornada 6» y después
+    «Jornada 6 (aplazada)» con otro id y `part`. Cada cierre trae el resultado
+    acumulado de toda la jornada, así que vale el último.
     """
-    by_id: dict[int, dict] = {}
+    by_number: dict[int, dict] = {}
     for event in board:
         content = event.get("content")
         if not isinstance(content, dict):
@@ -194,11 +202,11 @@ def board_rounds(board: list[dict], allowed_ids: set[int] | None = None) -> dict
         rid = int(rid)
         if allowed_ids is not None and rid not in allowed_ids:
             continue
-        # Skip postponed parts as separate jornada numbers (e.g. J1 aplazada)
-        if round_obj.get("part"):
+        is_part = bool(round_obj.get("part"))
+        if event.get("type") not in ("roundStarted", "roundFinished"):
             continue
-        entry = by_id.setdefault(
-            rid,
+        entry = by_number.setdefault(
+            num,
             {
                 "number": num,
                 "round_id": rid,
@@ -208,15 +216,18 @@ def board_rounds(board: list[dict], allowed_ids: set[int] | None = None) -> dict
                 "results": None,
             },
         )
-        entry["number"] = num
+        date = event.get("date")
+        if not is_part:
+            entry["round_id"] = rid
         if event.get("type") == "roundStarted":
-            entry["started_at"] = event.get("date")
-        elif event.get("type") == "roundFinished":
-            entry["finished"] = True
-            entry["finished_at"] = event.get("date")
+            if not is_part:
+                entry["started_at"] = date
+        elif not entry["finished"] or (date or 0) > (entry["finished_at"] or 0):
             results = content.get("results")
+            entry["finished"] = True
+            entry["finished_at"] = date
             entry["results"] = results if isinstance(results, list) else []
-    return by_id
+    return {entry["round_id"]: entry for entry in by_number.values()}
 
 
 def rank_results(results: list[dict]) -> list[dict]:
@@ -267,49 +278,6 @@ def set_round(
     }
 
 
-def is_mirrored_prematch(
-    live_rows: list[tuple[str, int, int | None]],
-    players_by_name: dict[str, dict],
-    previous_jornada: int,
-    finished_jornadas: set[int],
-) -> bool:
-    """True when the live endpoint still mirrors the previous final round."""
-    if not live_rows or previous_jornada not in finished_jornadas:
-        return False
-    for name, _position, points in live_rows:
-        previous = (
-            players_by_name.get(name, {}).get("rounds", {}).get(str(previous_jornada))
-        )
-        if (
-            not previous
-            or previous.get("status") != "final"
-            or previous.get("points") != points
-        ):
-            return False
-    return True
-
-
-def is_mirrored_gameweek_points(
-    gw_rows: list[tuple[str, int]],
-    players_by_name: dict[str, dict],
-    previous_jornada: int,
-    finished_jornadas: set[int],
-) -> bool:
-    """True when fitness[0] still equals the previous final jornada points."""
-    if not gw_rows or previous_jornada not in finished_jornadas:
-        return False
-    for name, points in gw_rows:
-        previous = (
-            players_by_name.get(name, {}).get("rounds", {}).get(str(previous_jornada))
-        )
-        if (
-            not previous
-            or previous.get("status") != "final"
-            or previous.get("points") != points
-        ):
-            return False
-    return True
-
 def sync(dry_run: bool = False) -> dict:
     email = os.getenv("BIWENGER_EMAIL") or os.getenv("BIWENGER_USERNAME")
     password = os.getenv("BIWENGER_PASSWORD")
@@ -351,9 +319,12 @@ def sync(dry_run: bool = False) -> dict:
     catalog_players = competition.get("players") or {}
     allowed_round_ids = season_round_ids(season_rounds) or None
     rounds_by_id = board_rounds(board, allowed_ids=allowed_round_ids)
-    finished_nums = {r["number"] for r in rounds_by_id.values() if r["finished"]}
-    print(f"Jornadas finalizadas: {sorted(finished_nums) or 'ninguna'}")
+    closed_nums = {r["number"] for r in rounds_by_id.values() if r["finished"]}
     postponed = pending_postponed_rounds(season_rounds)
+    # Con una parte aplazada sin jugar, el cierre es parcial: no es deuda oficial.
+    partial_nums = closed_nums & {extract_jornada_number(p) for p in postponed}
+    finished_nums = closed_nums - partial_nums
+    print(f"Jornadas finalizadas: {sorted(finished_nums) or 'ninguna'}")
     if postponed:
         print(
             "Pendientes de finalizar (aplazadas): "
@@ -363,47 +334,28 @@ def sync(dry_run: bool = False) -> dict:
     standings = league_data.get("standings") or []
     live_standings = (rounds_data.get("league") or {}).get("standings") or []
     live_by_id = {row.get("id"): row for row in live_standings}
-    current_round_id = (rounds_data.get("round") or {}).get("id")
-    current_round_id = int(current_round_id) if current_round_id is not None else None
 
-    active = active_season_round(season_rounds)
-    # Jornada en curso: preferir round activo del catálogo / live id
-    if current_round_id and current_round_id in rounds_by_id:
-        current_jornada = rounds_by_id[current_round_id]["number"]
-        current_finished = rounds_by_id[current_round_id]["finished"]
-    elif active and extract_jornada_number(active):
-        current_jornada = extract_jornada_number(active)
-        current_round_id = int(active["id"]) if active.get("id") is not None else None
-        current_finished = False
-    elif finished_nums:
-        current_jornada = max(finished_nums) + 1
-        current_finished = False
+    games = collect_round_games(
+        board, competition.get("active_events"), allowed_round_ids
+    )
+    team_rounds = team_scored_rounds(games, time.time())
+
+    # Jornada en curso: la activa del calendario o, si no hay, la siguiente
+    # pendiente. El calendario no va en orden numérico (la J23 se adelantó a la
+    # J15), y una parte aplazada en juego no es una jornada nueva.
+    active = active_season_round(season_rounds, closed_nums)
+    current_round = active or next_season_round(season_rounds, closed_nums)
+    if current_round:
+        current_jornada = extract_jornada_number(current_round)
+        current_round_id = int(current_round["id"])
+        live_status = "prematch"
     else:
-        current_jornada = 1
-        current_finished = False
-
-    # Si el live sigue anclado a una jornada ya cerrada, avanzar a la siguiente
-    # activa/pendiente del calendario (p.ej. J4 final → J5 prematch).
-    if current_finished:
-        nxt = active
-        if not nxt:
-            for row in season_rounds:
-                if row.get("part"):
-                    continue
-                if row.get("status") != "pending":
-                    continue
-                num = extract_jornada_number(row)
-                if num is None:
-                    continue
-                if num > current_jornada or num not in finished_nums:
-                    nxt = row
-                    break
-        if nxt and extract_jornada_number(nxt):
-            current_jornada = extract_jornada_number(nxt)
-            current_round_id = int(nxt["id"]) if nxt.get("id") is not None else None
-            current_finished = False
-
-    live_status = "final" if current_finished else "provisional"
+        current_jornada = max(closed_nums, default=1)
+        current_round_id = next(
+            (r["round_id"] for r in rounds_by_id.values() if r["number"] == current_jornada),
+            None,
+        )
+        live_status = "final" if closed_nums else "prematch"
 
     canonical_existing = {
         p["name"]: dict(p)
@@ -447,7 +399,7 @@ def sync(dry_run: bool = False) -> dict:
                 player,
                 jornada,
                 result["position"],
-                "final",
+                "provisional" if jornada in partial_nums else "final",
                 result["points"],
                 bonus=result["bonus"],
                 bonus_reason=result["reason"],
@@ -504,80 +456,35 @@ def sync(dry_run: bool = False) -> dict:
 
     classification.sort(key=lambda x: (x["position"] is None, x["position"] or 999))
 
-    # 3) Jornada en curso: puntos de once (fitness) > ranking live Biwenger.
-    # /rounds/league a veces sigue mostrando puntos de la jornada anterior (espejo).
-    if not current_finished and live_standings:
-        prev_j = current_jornada - 1
-        live_rows = []
-        gw_rows = []
+    # 3) Jornada en curso: puntos del once en los partidos ya puntuados.
+    # /rounds/league no sirve: devuelve los puntos de la temporada.
+    if active:
+        ranked = []
         for row in live_standings:
-            remote_name = (row.get("name") or "").strip()
-            web_name = normalize_name(remote_name, aliases)
-            if web_name.lower() == "bonilla":
+            web_name = normalize_name((row.get("name") or "").strip(), aliases)
+            if web_name not in by_name:
                 continue
-            if not accept_all_new and web_name not in by_name:
-                continue
-            pos = row.get("position")
-            if pos is None:
-                continue
-            pts = int(row["points"]) if row.get("points") is not None else None
-            live_rows.append((web_name, int(pos), pts))
-            lineup = row.get("lineup") if isinstance(row.get("lineup"), dict) else {}
-            gw = lineup_gameweek_points(
-                lineup,
-                catalog_players,
-                jornada=current_jornada,
-                current_jornada=current_jornada,
+            pts = lineup_gameweek_points(
+                row.get("lineup"), catalog_players, current_jornada, team_rounds
             )
-            if gw is not None:
-                gw_rows.append((web_name, gw))
-
-        mirrored = is_mirrored_prematch(live_rows, by_name, prev_j, finished_nums)
-        has_gw_scores = len(gw_rows) > 0 and any(pts != 0 for _, pts in gw_rows)
-        gw_mirrored = is_mirrored_gameweek_points(
-            gw_rows, by_name, prev_j, finished_nums
-        )
-
-        if has_gw_scores and not gw_mirrored:
-            status = "provisional"
+            ranked.append((web_name, pts))
+        if any(pts is not None for _, pts in ranked):
             live_status = "provisional"
-            ranked = sorted(gw_rows, key=lambda x: (-x[1], x[0].lower()))
-            print(
-                f"Jornada {current_jornada}: provisional por puntos de once "
-                f"({len(ranked)} managers)"
-            )
+            ranked = [(name, pts or 0) for name, pts in ranked]
+            ranked.sort(key=lambda x: (-x[1], x[0].lower()))
+            print(f"Jornada {current_jornada}: provisional ({len(ranked)} managers)")
             for pos, (web_name, pts) in enumerate(ranked, start=1):
-                player = by_name.setdefault(
-                    web_name, {"name": web_name, "positions": {}, "rounds": {}}
-                )
                 set_round(
-                    player,
-                    current_jornada,
-                    pos,
-                    status,
-                    pts,
-                    round_id=current_round_id,
-                    points_source="lineup_fitness",
-                )
-        elif mirrored or gw_mirrored:
-            live_status = "prematch"
-            print(
-                f"Jornada {current_jornada}: prematch (sin puntos nuevos aún; no suma al bote)"
-            )
-        else:
-            live_status = "provisional"
-            for web_name, pos, pts in live_rows:
-                player = by_name.setdefault(
-                    web_name, {"name": web_name, "positions": {}, "rounds": {}}
-                )
-                set_round(
-                    player,
+                    by_name[web_name],
                     current_jornada,
                     pos,
                     "provisional",
                     pts,
                     round_id=current_round_id,
+                    points_source="lineup_fitness",
                 )
+    if live_status == "prematch":
+        print(f"Jornada {current_jornada}: prematch (sin puntos aún; no suma al bote)")
 
     rounds_meta = {}
     all_j = set()
@@ -586,23 +493,16 @@ def sync(dry_run: bool = False) -> dict:
     all_j.add(current_jornada)
     rounds_by_number = {meta["number"]: meta for meta in rounds_by_id.values()}
     for j in sorted(all_j):
-        sample_status = None
-        for p in by_name.values():
-            r = p.get("rounds", {}).get(str(j))
-            if r:
-                sample_status = r.get("status")
-                break
         if j in finished_nums:
             status = "final"
-        elif sample_status:
-            status = sample_status
-        elif j == current_jornada and not current_finished:
-            status = live_status
-        else:
+        elif j in partial_nums:
             status = "provisional"
+        else:
+            status = live_status
         rounds_meta[str(j)] = {
             "number": j,
             "status": status,
+            "partial": j in partial_nums,
             "round_id": (rounds_by_number.get(j) or {}).get("round_id"),
             "started_at": (rounds_by_number.get(j) or {}).get("started_at"),
             "finished_at": (rounds_by_number.get(j) or {}).get("finished_at"),
@@ -622,22 +522,15 @@ def sync(dry_run: bool = False) -> dict:
         catalog=catalog_players,
         teams=competition.get("teams") or {},
         current_jornada=current_jornada,
+        team_rounds=team_rounds,
+        stored_lineups={
+            p["name"]: p.get("lineups_by_round") or {}
+            for p in canonical_existing.values()
+        },
     )
 
-    # Partidos por jornada (el tablón solo traía el último bettingPool = jornada siguiente)
-    season_starts = [
-        int(m["started_at"])
-        for m in rounds_by_id.values()
-        if m.get("started_at") is not None
-    ]
-    min_board_date = (min(season_starts) - 14 * 86400) if season_starts else None
-    fixtures_by_round = build_fixtures_by_round(
-        board,
-        rounds_meta,
-        active_events=competition.get("active_events") or [],
-        min_event_date=min_board_date,
-    )
-    fixtures = fixtures_by_round.get(str(current_jornada)) or feed.get("fixtures") or []
+    fixtures_by_round = build_fixtures_by_round(games)
+    fixtures = fixtures_by_round.get(str(current_jornada)) or []
 
     # Reordenar tras enriquecer
     players = sorted(by_name.values(), key=lambda p: (p.get("season_position") or 999))

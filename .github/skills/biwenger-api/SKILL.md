@@ -28,8 +28,13 @@ description: >-
 
 Feed ampliado en `biwenger_feed.py` → `enrich_league_feed()` (mercado, actividad, fixtures, once, plantillas).
 
-Puntos de jornada por jugador: `fitness[]` del catálogo va **de más reciente a más antigua**
-(`fitness[0]` = jornada activa / última puntuada). Offset = `current_jornada - jornada`.
+Puntos de jornada por jugador: `fitness[]` va **de más reciente a más antigua** y
+avanza con cada **partido del equipo**, no con cada jornada (los aplazados y
+adelantados lo descolocan). `team_scored_rounds()` casa cada hueco con su jornada.
+Solo guarda 5 partidos: los onces ya comprobados (`points_verified`) se conservan
+del `liga.json` anterior. Un hueco sin cubrir en el once resta 4 puntos.
+
+No uses `GET /rounds/la-liga/{id}`: sus puntos por jugador vienen alterados.
 
 ## Estados de jornada
 
@@ -37,17 +42,23 @@ Implementados en `sync_biwenger.py`:
 
 | Status | Significado | Suma al bote |
 |--------|-------------|--------------|
-| `final` | Evento `roundFinished` en tablón | Sí (oficial) |
-| `provisional` | Jornada activa con puntos de once (`fitness` del catálogo) o live distinto | Sí (estimado) |
-| `prematch` | Jornada abierta pero sin puntos de once todavía; live espeja la final anterior | **No** |
+| `final` | Evento `roundFinished` en tablón y sin partes aplazadas pendientes | Sí (oficial) |
+| `provisional` | Jornada activa con partidos ya puntuados, o cerrada a medias (`rounds_meta[j].partial`) | Sí (estimado) |
+| `prematch` | Jornada siguiente o activa sin ningún partido puntuado | **No** |
 
 Fuente de verdad de calendarios: `competitions/la-liga/data` → `season.rounds`
 (`finished` / `active` / `pending`, incl. jornadas aplazadas `part: 2`).
 
 El tablón se filtra a los `round.id` de la temporada actual (evita mezclar temporadas viejas).
 
-Si `/rounds/league` sigue mostrando puntos de la jornada anterior, el ranking provisional
-se calcula sumando `fitness[0]` (jornada activa) de cada titular del once.
+**Jornadas aplazadas:** se cierran varias veces («Jornada 6», «Jornada 6 (aplazada)»
+con `part` 2, 3…). Cada cierre trae el resultado **acumulado** de la jornada entera,
+así que vale el último. Comprobación: la suma de los últimos cierres de cada manager
+es igual a sus puntos en `standings`.
+
+`/rounds/league` solo se usa para las alineaciones: sus puntos son los de la temporada.
+
+Movimientos: solo `type: clause` es un clausulazo; `from` sin `to` es una venta a la agencia.
 
 `postponed_rounds` lista aplazadas pendientes (p.ej. «Jornada 1 (aplazada)»).
 
@@ -79,7 +90,7 @@ El sync **solo** acepta managers ya en la plantilla canónica (salvo plantilla v
 season, pot_rules, previous_season
 current_jornada, current_round_status, rounds_meta
 classification[]  # puesto, pts, team_value, …
-market { sales[], offers[], viewer_balance, viewer_max_bid }
+market { sales[] }  # ofertas y saldo son privados: el JSON es público
 activity { transfers[], market_deals[], clause_increments[] }
 fixtures[]  # partidos de la jornada actual (atajo)
 fixtures_by_round { "N": [partidos...] }  # resultados/calendario por jornada
@@ -87,8 +98,9 @@ players_index { id: {name, team, position_label, points_last, …} }
 players[]:
   name, positions, rounds{ j: {position,status,points,bonus,round_id} }
   points, team_value, team_value_inc, team_size, formation,
-  last_access, season_position, balance, max_bid,
+  last_access, season_position,
   lineup { formation, starters[], bench[], points_sum },
+  lineups_by_round { j: {…, points_verified} }  # suma del once = total oficial
   roster[{ id, name, clause, in_xi, points_last, … }]
 ```
 

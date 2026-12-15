@@ -25,7 +25,13 @@ const euro = (n) =>
 
 const moneyM = (n) => {
   const v = Number(n) || 0;
-  if (Math.abs(v) >= 1_000_000) return `${(v / 1_000_000).toFixed(2)} M€`;
+  if (Math.abs(v) >= 1_000_000) {
+    const millions = new Intl.NumberFormat("es-ES", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(v / 1_000_000);
+    return `${millions} M€`;
+  }
   return euro(v);
 };
 
@@ -60,6 +66,8 @@ function formatEpoch(seconds) {
     return "—";
   }
 }
+
+const GAME_STATUS = { finished: "finalizado", pending: "por jugar", preview: "por jugar" };
 
 function statusLabel(status) {
   if (status === "final") return "Final";
@@ -208,7 +216,7 @@ function renderResumen(data) {
   document.getElementById("kpiGrid").innerHTML = `
     <div class="kpi"><span>Acumulado 25/26</span><strong>${euro(data.acumulado)}</strong></div>
     <div class="kpi"><span>26/27 oficial</span><strong>${euro(data.adeudadoOficial)}</strong></div>
-    <div class="kpi"><span>Provisional jornada</span><strong>${euro(data.adeudadoProv)}</strong></div>
+    <div class="kpi"><span>Provisional</span><strong>${euro(data.adeudadoProv)}</strong></div>
     <div class="kpi"><span>Total estimado</span><strong>${euro(data.totalDeberProv)}</strong></div>
   `;
 
@@ -417,7 +425,7 @@ function renderLineupDetail(lineup) {
         <td><span class="pos-tag">${escapeHtml(p.position_label || "?")}</span></td>
         <td>${escapeHtml(p.name)}</td>
         <td class="muted">${escapeHtml(p.team || "—")}</td>
-        <td class="pts-cell">${p.points_jornada ?? p.points_last ?? "—"}</td>
+        <td class="pts-cell">${p.points_jornada ?? "—"}</td>
       </tr>`
     )
     .join("");
@@ -427,14 +435,14 @@ function renderLineupDetail(lineup) {
         <td><span class="pos-tag muted">${escapeHtml(p.position_label || "?")}</span></td>
         <td>${escapeHtml(p.name)}</td>
         <td class="muted">${escapeHtml(p.team || "—")}</td>
-        <td class="pts-cell muted">${p.points_jornada ?? p.points_last ?? "—"}</td>
+        <td class="pts-cell muted">${p.points_jornada ?? "—"}</td>
       </tr>`
     )
     .join("");
   return `<div class="lineup-detail">
     <div class="lineup-meta">
       <span>${escapeHtml(lineup.formation || "—")}</span>
-      <strong>Pts jornada (once): ${lineup.points_sum ?? 0}</strong>
+      <strong>Pts jornada (once): ${lineup.points_sum ?? "—"}</strong>
     </div>
     <div class="table-wrap compact">
       <table class="lineup-table">
@@ -449,9 +457,6 @@ function fixturesForJornada(data, jornada) {
   const byRound = data.fixtures_by_round || {};
   if (jornada != null && byRound[String(jornada)]?.length) {
     return byRound[String(jornada)];
-  }
-  if (jornada != null && jornada === data.current_jornada) {
-    return data.fixtures || [];
   }
   return byRound[String(jornada)] || [];
 }
@@ -482,7 +487,7 @@ function renderFixtures(data, targetId, jornada) {
         <span class="fixture-score">${score}</span>
         <span class="fixture-away">${escapeHtml(g.away || "?")}</span>
         <span class="fixture-meta">${formatEpoch(g.date)} · ${escapeHtml(
-          g.status || ""
+          GAME_STATUS[g.status] || g.status || ""
         )}${diff}</span>
       </div>`;
     })
@@ -522,7 +527,7 @@ function renderJornadaTab(data) {
       .filter((p) => String(p.short || "").replace(/\D/g, "") === String(j))
       .map((p) => p.name);
     const postponeNote = postponed.length
-      ? ` Atención: pendiente ${postponed.join(", ")}.`
+      ? ` Pendiente: ${postponed.join(", ")}.`
       : "";
     const xiNote = " Pulsa un manager para ver su alineación de esa jornada.";
     document.getElementById("jornadaHint").textContent =
@@ -534,7 +539,9 @@ function renderJornadaTab(data) {
           ? `Jornada abierta${
               meta.started_at ? ` · ${formatEpoch(meta.started_at)}` : ""
             }, pero aún no hay puntos nuevos. No suma al bote.`
-          : "Puntos de esta jornada (como la columna «Jor.» de Biwenger).") +
+          : meta.partial
+            ? "Cierre parcial: faltan partidos aplazados. No es deuda oficial hasta que Biwenger cierre la jornada completa."
+            : "Suma provisional de los partidos ya puntuados. Puede cambiar hasta el cierre.") +
       postponeNote +
       xiNote;
     renderFixtures(data, "jornadaFixtures", j);
@@ -838,8 +845,8 @@ function normalizeMovements(data) {
   const rows = [];
   for (const t of act.transfers || []) {
     rows.push({
-      section: "Clausulazo / salida",
-      kind: t.kind || "transfer",
+      section: "Clausulazo / venta",
+      kind: t.kind || "traspaso",
       player: t.player || `#${t.player_id}`,
       team: t.team || "—",
       manager: t.to || t.from || "—",
@@ -854,7 +861,7 @@ function normalizeMovements(data) {
   for (const c of act.clause_increments || []) {
     rows.push({
       section: "Subida cláusula",
-      kind: "clause",
+      kind: "subida de cláusula",
       player: c.player || `#${c.player_id}`,
       team: c.team || "—",
       manager: c.manager || "—",
@@ -870,7 +877,7 @@ function normalizeMovements(data) {
   for (const d of act.market_deals || []) {
     rows.push({
       section: "Fichaje mercado",
-      kind: "market",
+      kind: "fichaje",
       player: d.player || `#${d.player_id}`,
       team: d.team || "—",
       manager: d.to || d.from || "—",
@@ -986,7 +993,7 @@ function renderMovimientos(data) {
           .map((t) => {
             const who = t.to !== "—"
               ? `${escapeHtml(t.from)} → ${escapeHtml(t.to)}`
-              : `Sale de ${escapeHtml(t.from)}`;
+              : `${escapeHtml(t.from)} → Agencia`;
             return feedItem(`
               <div class="feed-top">
                 <strong>${escapeHtml(t.player)}</strong>
@@ -1296,9 +1303,6 @@ function renderManagers(data, query = "") {
           <dt>Puesto liga</dt><dd>${p.season_position ?? "—"}</dd>
           <dt>Puntos</dt><dd>${p.points ?? 0}</dd>
           <dt>Valor</dt><dd>${moneyM(p.team_value)}</dd>
-          <dt>Saldo / max puja</dt><dd>${
-            p.balance != null ? moneyM(p.balance) : "—"
-          } / ${p.max_bid != null ? moneyM(p.max_bid) : "—"}</dd>
           <dt>Once jornada</dt><dd>${
             xiPts != null ? `${xiPts} pts · ${escapeHtml(p.lineup?.formation || "")}` : "—"
           }</dd>
@@ -1328,21 +1332,21 @@ function renderManagers(data, query = "") {
 }
 
 const CLAUSE_TIERS = [
-  ["Hasta 200.000 €", "400 %"],
-  ["Hasta 300.000 €", "350 %"],
-  ["Hasta 400.000 €", "300 %"],
-  ["Hasta 500.000 €", "280 %"],
-  ["Hasta 600.000 €", "260 %"],
-  ["Hasta 700.000 €", "240 %"],
-  ["Hasta 800.000 €", "220 %"],
-  ["Hasta 900.000 €", "210 %"],
-  ["Hasta 1.000.000 €", "200 %"],
-  ["Hasta 1.250.000 €", "180 %"],
-  ["Hasta 1.500.000 €", "170 %"],
-  ["Hasta 3.500.000 €", "150 %"],
-  ["Hasta 6.500.000 €", "130 %"],
-  ["Hasta 12.000.000 €", "120 %"],
-  ["Hasta 25.000.000 €", "110 %"],
+  ["Hasta 200.000 € (incluidos)", "400 %"],
+  ["Más de 200.000 € y hasta 300.000 €", "350 %"],
+  ["Más de 300.000 € y hasta 400.000 €", "300 %"],
+  ["Más de 400.000 € y hasta 500.000 €", "280 %"],
+  ["Más de 500.000 € y hasta 600.000 €", "260 %"],
+  ["Más de 600.000 € y hasta 700.000 €", "240 %"],
+  ["Más de 700.000 € y hasta 800.000 €", "220 %"],
+  ["Más de 800.000 € y hasta 900.000 €", "210 %"],
+  ["Más de 900.000 € y hasta 1.000.000 €", "200 %"],
+  ["Más de 1.000.000 € y hasta 1.250.000 €", "180 %"],
+  ["Más de 1.250.000 € y hasta 1.500.000 €", "170 %"],
+  ["Más de 1.500.000 € y hasta 3.500.000 €", "150 %"],
+  ["Más de 3.500.000 € y hasta 6.500.000 €", "130 %"],
+  ["Más de 6.500.000 € y hasta 12.000.000 €", "120 %"],
+  ["Más de 12.000.000 € y hasta 25.000.000 €", "110 %"],
   ["Más de 25.000.000 €", "105 %"],
 ];
 
@@ -1361,37 +1365,41 @@ function renderReglas(data) {
 
   document.getElementById("rulesContent").innerHTML = `
     <article class="panel rules">
-      <h2>Espíritu de la liga</h2>
-      <p>Es un juego <strong>individual</strong>. Cada manager compite por sí mismo: no se permiten pactos, estrategias de equipo ni cualquier movimiento acordado fuera del mercado limpio.</p>
+      <h2>1. Competición individual y juego limpio</h2>
+      <p>La liga es una competición <strong>individual</strong>: cada manager debe tomar sus decisiones para beneficiar exclusivamente a su propio equipo.</p>
       <ul class="rules-bullets">
-        <li>Prohibidos los clausulazos, fichajes o maniobras coordinadas tras hablarlo con otro participante.</li>
-        <li>El incumplimiento se considera antideportivo y queda a criterio de la organización de la liga.</li>
+        <li>Se permite negociar de buena fe un traspaso o una cesión entre los managers que participan en la operación, siempre que se cumplan todas las reglas de esta página.</li>
+        <li>Se prohíbe acordar clausulazos, fichajes, cesiones, pujas, ventas o cualquier otra maniobra cuyo objetivo sea beneficiar a otro manager, perjudicar deliberadamente a un tercero o alterar artificialmente la competición.</li>
+        <li>También se prohíben los pactos de devolución, compensación futura o actuación coordinada que conviertan una operación aparentemente válida en una ayuda entre managers.</li>
+        <li>La organización decidirá si una conducta vulnera esta regla atendiendo al conjunto de operaciones y acuerdos conocidos, y determinará la medida aplicable.</li>
       </ul>
     </article>
 
     <article class="panel rules">
-      <h2>Intercambios y traspasos</h2>
-      <p>Un intercambio con dinero (jugador/es a cambio de saldo, o mezcla de jugadores y saldo) es un <strong>traspaso legítimo</strong>: el desfase de valor de mercado entre lo que da cada uno <strong>no lo hace ilegal</strong>.</p>
+      <h2>2. Intercambios y traspasos</h2>
+      <p>Se considera traspaso cualquier operación acordada entre dos managers en la que se entregue dinero, uno o varios jugadores, o una combinación de ambos. La diferencia entre los valores de mercado de lo entregado por cada parte <strong>no invalida por sí sola</strong> la operación.</p>
       <ul class="rules-bullets">
-        <li>Ejemplo válido: pagar ~150.000 € (u otra cantidad) por uno o varios jugadores vía intercambio, como si fuera una compra de traspaso.</li>
-        <li><strong>Antiabuso de cláusulas:</strong> no se puede usar el trueque para <em>inflar</em> la cláusula de un jugador. Tras el intercambio, la cláusula de cada jugador involucrado debe <strong>mantenerse igual o bajar</strong> respecto a la que tenía justo antes del trato.</li>
-        <li>Lo que se persigue es el trueque artificioso para blindar o encarecer cláusulas; no el traspaso negociado entre managers.</li>
+        <li>Está permitido comprar uno o varios jugadores mediante la función de intercambio, con independencia de que la contraprestación sea solo dinero o incluya otros jugadores.</li>
+        <li><strong>Límite antiabuso:</strong> al completarse la operación, la cláusula de cada jugador transferido no puede ser superior a la que ese mismo jugador tenía inmediatamente antes del intercambio. Puede mantenerse o reducirse.</li>
+        <li>La prohibición se aplica a cada jugador por separado y a todas las operaciones encadenadas que formen parte del mismo acuerdo.</li>
+        <li>Un trueque utilizado para aumentar, blindar o restaurar indirectamente una cláusula vulnera esta regla, aunque cada paso se haya realizado como una operación distinta.</li>
       </ul>
     </article>
 
     <article class="panel rules">
-      <h2>Economía inicial y primas</h2>
-      <p>Al empezar la temporada, el saldo inicial es <strong>40 M€ menos el valor de mercado de un equipo aleatorio</strong> de LaLiga. Así todos parten con una base distinta y aleatoria.</p>
+      <h2>3. Inicio de temporada, primas y clausulazos</h2>
+      <p>Cada manager comienza con un equipo aleatorio. Su saldo inicial se obtiene mediante esta fórmula: <strong>40.000.000 € − valor de mercado total del equipo recibido</strong>.</p>
       <ul class="rules-bullets">
-        <li><strong>Prima por puntos:</strong> 50.000 € por cada punto que aporte un jugador.</li>
-        <li>El resto de primas y bonificaciones se consultan en los ajustes de Biwenger de la liga.</li>
-        <li>Se pueden <strong>hacer hasta 3 clausulazos y recibir hasta 3 clausulazos por día</strong>.</li>
+        <li><strong>Prima por puntos:</strong> Biwenger abona 50.000 € por cada punto que contabilice para el manager.</li>
+        <li>Las demás primas y bonificaciones son las que figuren activas en los ajustes de la liga en Biwenger.</li>
+        <li>Cada manager puede <strong>ejecutar un máximo de 3 clausulazos al día</strong> y, de forma independiente, puede <strong>recibir un máximo de 3 clausulazos al día</strong>.</li>
+        <li>Los dos límites son independientes: recibir un clausulazo no reduce el número de clausulazos que el manager puede ejecutar ese mismo día, y viceversa.</li>
       </ul>
     </article>
 
     <article class="panel rules">
-      <h2>Cláusulas base</h2>
-      <p>La cláusula mínima de un jugador se calcula aplicando un porcentaje sobre su valor de mercado, según estos tramos:</p>
+      <h2>4. Cláusulas</h2>
+      <p>La cláusula base de cada jugador se calcula multiplicando su valor de mercado actual por el porcentaje del único tramo que le corresponda. El límite superior de cada tramo está incluido; el inferior, salvo en el primer tramo, está excluido.</p>
       <div class="table-wrap">
         <table class="rules-table">
           <thead><tr><th>Valor de mercado</th><th>Cláusula base</th></tr></thead>
@@ -1399,30 +1407,36 @@ function renderReglas(data) {
         </table>
       </div>
       <div class="rules-callout">
-        <strong>Dinero a meter en cláusulas</strong>
-        <p>Puedes destinar a cláusulas hasta el <strong>200 % del saldo invertido</strong> (el capital ya empleado en plantilla). Ese dinero queda bloqueado en la cláusula: <strong>no se puede recuperar lo invertido</strong> en ellas.</p>
+        <strong>Inversión adicional en cláusulas</strong>
+        <p>Cada manager puede destinar a cláusulas, como máximo, un importe total equivalente al <strong>200 % del capital que tenga invertido en su plantilla</strong>. Todo importe añadido a una cláusula queda definitivamente inmovilizado: no puede retirarse ni volver al saldo disponible.</p>
       </div>
     </article>
 
     <article class="panel rules">
-      <h2>Cesiones</h2>
+      <h2>5. Cesiones</h2>
       <ul class="rules-bullets">
-        <li><strong>No se pueden ceder porteros.</strong></li>
-        <li>Precio mínimo de la cesión: <strong>max(500.000 €; 10 % del valor de mercado)</strong>.</li>
-        <li>Como máximo, <strong>dar o recibir 1 jugador por jornada</strong>.</li>
-        <li>En las <strong>últimas 8 jornadas</strong> de la temporada <strong>no hay cesiones</strong>.</li>
+        <li>Está prohibido ceder jugadores cuya posición en Biwenger sea portero.</li>
+        <li>El precio mínimo de la cesión de un jugador es el mayor de estos dos importes: <strong>500.000 €</strong> o el <strong>10 % de su valor de mercado</strong> en el momento de acordar la cesión.</li>
+        <li>En cada jornada, un manager puede intervenir en <strong>una sola cesión</strong>, ya sea como cedente o como receptor. Por tanto, no puede dar un jugador y recibir otro durante la misma jornada.</li>
+        <li>No se permite formalizar cesiones en las últimas 8 jornadas de la temporada. Si la competición tiene N jornadas, la prohibición comprende desde la jornada N − 7 hasta la jornada N, ambas incluidas.</li>
       </ul>
     </article>
 
     <article class="panel rules">
-      <h2>Bote de final de temporada</h2>
-      <p>Cada jornada, quienes terminan del 8.º al 12.º aportan al bote común destinado a la <strong>cena de final de temporada</strong>. Las aportaciones provisionales se muestran en vivo y solo se consolidan cuando Biwenger cierra la jornada.</p>
+      <h2>6. Bote de final de temporada</h2>
+      <p>En cada jornada, los managers que ocupen del 8.º al 12.º puesto deben realizar la aportación indicada en la tabla. La posición válida es la que asigne Biwenger para esa jornada.</p>
       <div class="table-wrap">
         <table class="rules-table rules-table-compact">
           <thead><tr><th>Posición</th><th>Aportación</th></tr></thead>
           <tbody>${potRows}</tbody>
         </table>
       </div>
+      <ul class="rules-bullets">
+        <li>Mientras una jornada figure como provisional, su aportación se muestra únicamente como una estimación y puede cambiar.</li>
+        <li>La aportación pasa a ser deuda oficial cuando Biwenger marque la jornada como final. Una jornada en estado previo al partido no genera aportación.</li>
+        <li>La deuda total de cada manager es la suma del arrastre de la temporada anterior y las aportaciones oficiales de la temporada actual. Las provisionales solo se incluyen en el total estimado.</li>
+        <li>El bote se destina a la cena de final de temporada.</li>
+      </ul>
       <p class="rules-note">Arrastre temporada ${escapeHtml(
         data.previous_season?.season || "2025-2026"
       )}: <strong class="money">${euro(data.acumulado)}</strong> (sin Bonilla).</p>
@@ -1525,7 +1539,7 @@ async function boot() {
   if (IS_STATIC) {
     btn.hidden = true;
     status.className = "sync-status";
-    status.textContent = "Datos publicados desde local";
+    status.textContent = "Se actualiza sola una vez al día";
   } else {
     btn.addEventListener("click", syncFromBiwenger);
   }

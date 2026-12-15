@@ -1184,7 +1184,7 @@ tbody tr:hover {
   list-style: none;
   cursor: pointer;
   display: grid;
-  grid-template-columns: 2.6rem minmax(0, 1fr) auto auto auto;
+  grid-template-columns: 0.7rem 2.6rem minmax(0, 1fr) auto auto auto;
   gap: 0.75rem;
   align-items: center;
 }
@@ -1246,6 +1246,16 @@ tbody tr:hover {
 
 .market-kpis {
   margin: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.market-kpis .kpi {
+  padding: 0.8rem;
+}
+
+.market-kpis .kpi strong {
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
 }
 
 .market-kpis .kpi small {
@@ -1264,8 +1274,21 @@ tbody tr:hover {
   }
 
   .rank-item summary.rank-row {
-    grid-template-columns: 2.2rem 1fr;
-    grid-template-rows: auto auto;
+    grid-template-columns: 0.7rem 2.2rem minmax(0, 1fr) auto;
+    gap: 0.25rem 0.6rem;
+  }
+
+  .rank-item summary.rank-row > :nth-child(3) {
+    text-align: right;
+  }
+
+  .rank-item summary.rank-row > :nth-child(4) {
+    grid-column: 3;
+    font-size: 0.85rem;
+  }
+
+  .rank-item summary.rank-row > .expand-hint {
+    text-align: right;
   }
 }
 

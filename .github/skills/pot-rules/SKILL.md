@@ -27,6 +27,7 @@ Definido en `liga.json` → `pot_rules` y en sync `DEFAULT_POT`.
 - **Últ**: veces 13º + veces `last_place` (12) desde jornada 2
 - **Adeuda oficial**: suma fees en jornadas `final`
 - **Adeuda provisional**: fees en jornadas `provisional` (no `prematch`)
+- Jornada con partidos aplazados pendientes: `provisional` hasta el último cierre
 - **Total**: arrastre 25/26 + oficial (+ provisional en “estimado”)
 
 ## Arrastre 2025-2026
