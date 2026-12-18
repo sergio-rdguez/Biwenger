@@ -1156,7 +1156,8 @@ function renderTabla(data) {
     .join("");
 
   const rows = players
-    .map((p) => ({ ...p, adeudaTabla: p.adeudaFinal + p.adeudaProv }))
+    // Solo la deuda oficial: lo provisional se muestra aparte (normas, punto 6)
+    .map((p) => ({ ...p, adeudaTabla: p.adeudaFinal }))
     .sort((a, b) => b.adeudaTabla - a.adeudaTabla || a.name.localeCompare(b.name, "es"));
 
   const range = (key) => {
@@ -1172,7 +1173,9 @@ function renderTabla(data) {
   const hasProvisional = rows.some((r) => r.entries.some((e) => e.status === "provisional"));
   document.getElementById("tablaHint").textContent =
     `Puesto de cada manager por jornada · pagan del ${firstPay}º al ${lastPay}º · NA = sin dato` +
-    (hasProvisional ? " · borde discontinuo = provisional" : "");
+    (hasProvisional
+      ? " · borde discontinuo = provisional (no suma a la deuda hasta que Biwenger cierre la jornada)"
+      : "");
 
   const head = jornadas.map((j) => `<th class="tabla-j">${j}</th>`).join("");
   const body = rows
@@ -1201,7 +1204,9 @@ function renderTabla(data) {
         <td class="tabla-count"${scaleStyle(p.prim, primMin, primMax, { higherIsBetter: true })}>${p.prim}</td>
         <td class="tabla-count"${scaleStyle(p.pag, pagMin, pagMax)}>${p.pag}</td>
         <th scope="row" class="tabla-name">${escapeHtml(p.name)}</th>
-        <td class="tabla-debt"${scaleStyle(p.adeudaTabla, debtMin, debtMax)}>${euro(p.adeudaTabla)}</td>
+        <td class="tabla-debt"${scaleStyle(p.adeudaTabla, debtMin, debtMax)}>${euro(p.adeudaTabla)}${
+          p.adeudaProv ? `<small class="tabla-prov-debt">+${euro(p.adeudaProv)} prov.</small>` : ""
+        }</td>
         ${cells}
       </tr>`;
     })
@@ -1215,7 +1220,7 @@ function renderTabla(data) {
           <th class="tabla-count" title="Veces primero">Prim</th>
           <th class="tabla-count" title="Jornadas pagando">Pag</th>
           <th class="tabla-name">Participantes</th>
-          <th class="tabla-debt" title="Adeuda temporada ${escapeHtml(data.season || "")}">Adeuda</th>
+          <th class="tabla-debt" title="Deuda oficial ${escapeHtml(data.season || "")}; debajo, lo provisional">Adeuda</th>
           ${head}
         </tr>
       </thead>
