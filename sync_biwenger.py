@@ -57,7 +57,10 @@ from biwenger_feed import (
 
 DEFAULT_POT = {"8": 0.5, "9": 1.0, "10": 1.5, "11": 2.0, "12": 2.5}
 
+# El programa dice lo que es. Desde el 30/12/2026 Biwenger rechaza el nombre por
+# defecto de la librería (python-requests). Nunca imitar a un navegador ni a su app.
 HEADERS_BASE = {
+    "User-Agent": "Bote-Biwenger/1.0 (programa personal, no oficial)",
     "Content-Type": "application/json",
     "Accept": "application/json, text/plain, */*",
     "X-Lang": "es",
